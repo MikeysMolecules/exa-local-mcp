@@ -1,12 +1,20 @@
 {
   "name": "exa-local-mcp",
-  "version": "1.0.0",
-  "description": "Local stdio MCP server for Exa web search, page contents, similar pages, and answers.",
+  "version": "0.2.0",
+  "description": "Local stdio MCP server for Exa web search, page contents, similar pages, answers, and historical snapshots.",
   "license": "MIT",
   "type": "module",
   "main": "src/server.mjs",
-  "bin": { "exa-local-mcp": "src/server.mjs" },
-  "engines": { "node": ">=18" },
-  "scripts": { "start": "node src/server.mjs", "test": "node --test test/" },
+  "bin": {
+    "exa-local-mcp": "src/server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/",
+    "benchmark": "node scripts/benchmark-tokens.mjs"
+  },
   "dependencies": {}
 }

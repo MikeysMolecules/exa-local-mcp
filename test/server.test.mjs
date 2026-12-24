@@ -33,11 +33,11 @@ test("notifications get no response", async () => {
   assert.equal(await handleMessage({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
 });
 
-test("tools/list returns the four read-only tools", async () => {
+test("tools/list returns the five read-only tools", async () => {
   const r = await handleMessage({ jsonrpc: "2.0", id: 3, method: "tools/list" });
-  assert.deepEqual(r.result.tools.map((t) => t.name), ["exa_search", "exa_get_contents", "exa_find_similar", "exa_answer"]);
+  assert.deepEqual(r.result.tools.map((t) => t.name), ["exa_search", "exa_get_contents", "exa_find_similar", "exa_answer", "exa_snapshot_search"]);
   for (const t of r.result.tools) assert.equal(t.annotations.readOnlyHint, true);
-  assert.equal(TOOLS.length, 4);
+  assert.equal(TOOLS.length, 5);
 });
 
 test("exa_search calls /search with mapped body and shapes results", async () => {
@@ -197,9 +197,113 @@ test("stdio smoke: spawn server, initialize, list tools, call without key, bad J
   const lines = out.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 4);
   assert.equal(lines[0].result.serverInfo.name, "exa-local-mcp");
-  assert.equal(lines[1].result.tools.length, 4);
+  assert.equal(lines[1].result.tools.length, 5);
   assert.equal(lines[2].result.isError, true);
   assert.match(lines[2].result.content[0].text, /EXA_API_KEY is not set/);
   assert.equal(lines[3].error.code, -32700);
   assert.equal(err, "");
+});
+
+// ---- v0.2.0: exa_snapshot_search ----
+
+test("initialize reports server version 0.2.0", async () => {
+  const r = await handleMessage({ jsonrpc: "2.0", id: 20, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+  assert.equal(r.result.serverInfo.version, "0.2.0");
+});
+
+test("tools/list includes exa_snapshot_search as a read-only tool", async () => {
+  const r = await handleMessage({ jsonrpc: "2.0", id: 21, method: "tools/list" });
+  const t = r.result.tools.find((x) => x.name === "exa_snapshot_search");
+  assert.ok(t);
+  assert.deepEqual(t.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+  assert.deepEqual(t.inputSchema.required, ["snapshot_as_of"]);
+});
+
+test("exa_snapshot_search query mode puts snapshotAsOf inside contents on /search", async () => {
+  const cap = {};
+  const r = await handleMessage(
+    { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "exa_snapshot_search", arguments: { query: "python release notes", snapshot_as_of: "2026-07-01", num_results: 3, include_domains: ["Python.org"] } } },
+    { ...KEY, fetchImpl: mockFetch(200, { results: [{ id: "a", url: "https://www.python.org/downloads/", title: "Download", highlights: ["## Releases"], image: "drop" }] }, cap) },
+  );
+  assert.equal(cap.url, "https://api.exa.ai/search");
+  assert.deepEqual(cap.body, { query: "python release notes", numResults: 3, includeDomains: ["python.org"], contents: { highlights: true, snapshotAsOf: "2026-07-01" } });
+  assert.equal(r.result.isError, false);
+  const out = JSON.parse(r.result.content[0].text);
+  assert.equal(out.mode, "search");
+  assert.equal(out.snapshot_as_of, "2026-07-01");
+  assert.deepEqual(out.results, [{ id: "a", url: "https://www.python.org/downloads/", title: "Download", highlights: ["## Releases"] }]);
+});
+
+test("exa_snapshot_search contents mode puts snapshotAsOf at the top level of /contents", async () => {
+  const cap = {};
+  const r = await handleMessage(
+    { jsonrpc: "2.0", id: 23, method: "tools/call", params: { name: "exa_snapshot_search", arguments: { urls: ["https://www.python.org/downloads/source/"], snapshot_as_of: "2026-06-01T00:00:00Z", content: "both", max_characters: 500 } } },
+    { ...KEY, fetchImpl: mockFetch(200, { results: [{ url: "https://www.python.org/downloads/source/", text: "old" }], statuses: [{ id: "https://www.python.org/downloads/source/", status: "success", source: "cached" }] }, cap) },
+  );
+  assert.equal(cap.url, "https://api.exa.ai/contents");
+  assert.deepEqual(cap.body, { urls: ["https://www.python.org/downloads/source/"], text: { maxCharacters: 500 }, highlights: true, snapshotAsOf: "2026-06-01T00:00:00Z" });
+  const out = JSON.parse(r.result.content[0].text);
+  assert.equal(out.mode, "contents");
+  assert.equal(out.statuses[0].source, "cached");
+
+  const cap2 = {};
+  await handleMessage(
+    { jsonrpc: "2.0", id: 24, method: "tools/call", params: { name: "exa_snapshot_search", arguments: { ids: ["abc"], snapshot_as_of: "2026-06-01", content: "none" } } },
+    { ...KEY, fetchImpl: mockFetch(200, { results: [] }, cap2) },
+  );
+  assert.deepEqual(cap2.body, { ids: ["abc"], snapshotAsOf: "2026-06-01" });
+});
+
+test("exa_snapshot_search validates dates, modes, search types, and private URLs before any network call", async () => {
+  let called = 0;
+  const spy = async () => { called++; throw new Error("should not be called"); };
+  const bad = [
+    { query: "q" },
+    { query: "q", snapshot_as_of: "July 1 2026" },
+    { query: "q", snapshot_as_of: "2026-02-30" },
+    { query: "q", snapshot_as_of: "2026-6-1" },
+    { query: "q", snapshot_as_of: "2026-06-01T00:00:00" },
+    { query: "q", snapshot_as_of: "2026-06-01T25:00:00Z" },
+    { query: "q", snapshot_as_of: 20260601 },
+    { snapshot_as_of: "2026-06-01" },
+    { query: "q", urls: ["https://example.com"], snapshot_as_of: "2026-06-01" },
+    { query: "q", snapshot_as_of: "2026-06-01", type: "deep" },
+    { query: "q", snapshot_as_of: "2026-06-01", content: "summary" },
+    { urls: ["http://127.0.0.1/"], snapshot_as_of: "2026-06-01" },
+    { urls: ["http://169.254.169.254/latest"], snapshot_as_of: "2026-06-01" },
+    { urls: ["http://10.1.2.3/"], snapshot_as_of: "2026-06-01" },
+    { urls: ["file:///etc/passwd"], snapshot_as_of: "2026-06-01" },
+    { urls: ["https://example.com"], snapshot_as_of: "2026-06-01", num_results: 3 },
+  ];
+  for (const args of bad) {
+    const r = await handleMessage({ jsonrpc: "2.0", id: 25, method: "tools/call", params: { name: "exa_snapshot_search", arguments: args } }, { ...KEY, fetchImpl: spy });
+    assert.equal(r.result.isError, true, JSON.stringify(args));
+    assert.match(r.result.content[0].text, /Invalid input/);
+  }
+  assert.equal(called, 0);
+});
+
+test("exa_snapshot_search missing key guard sends no request", async () => {
+  let called = 0;
+  const r = await handleMessage(
+    { jsonrpc: "2.0", id: 26, method: "tools/call", params: { name: "exa_snapshot_search", arguments: { query: "q", snapshot_as_of: "2026-06-01" } } },
+    { apiKey: "", fetchImpl: async () => { called++; } },
+  );
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /EXA_API_KEY is not set/);
+  assert.equal(called, 0);
+});
+
+test("exa_snapshot_search explains a plan that does not include Snapshot", async () => {
+  const r = await handleMessage(
+    { jsonrpc: "2.0", id: 27, method: "tools/call", params: { name: "exa_snapshot_search", arguments: { query: "q", snapshot_as_of: "2026-06-01" } } },
+    { ...KEY, fetchImpl: mockFetch(403, { error: "SNAPSHOT_NOT_ON_PLAN" }) },
+  );
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /HTTP 403 \(Exa Snapshot is not included on this Exa plan\)/);
+});
+
+test("existing tools never send snapshotAsOf", () => {
+  assert.equal(JSON.stringify(buildRequest("exa_search", { query: "q" }).body).includes("snapshotAsOf"), false);
+  assert.equal(JSON.stringify(buildRequest("exa_get_contents", { urls: ["https://example.com"] }).body).includes("snapshotAsOf"), false);
 });

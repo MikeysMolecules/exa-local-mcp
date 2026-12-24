@@ -4,7 +4,7 @@
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 
-export const SERVER_INFO = { name: "exa-local-mcp", version: "1.0.0" };
+export const SERVER_INFO = { name: "exa-local-mcp", version: "0.2.0" };
 export const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const EXA_BASE = "https://api.exa.ai";
 
@@ -65,6 +65,32 @@ function dateArg(args, key) {
   const v = str(args, key, { max: 40 });
   if (v === undefined) return undefined;
   if (Number.isNaN(Date.parse(v))) throw new InputError("'" + key + "' must be an ISO 8601 date");
+  return v;
+}
+
+// Exa Snapshot: ISO 8601 date (YYYY-MM-DD, midnight UTC) or ISO 8601 date-time with a zone.
+// See https://exa.ai/docs/search/snapshot and https://exa.ai/docs/exa-spec.yaml
+const SNAPSHOT_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const SNAPSHOT_DATETIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+function validYmd(y, m, d) {
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function snapshotAsOfArg(args, key = "snapshot_as_of") {
+  const v = str(args, key, { required: true, max: 40 });
+  const bad = () => new InputError("'" + key + "' must be an ISO 8601 date (YYYY-MM-DD) or date-time with a zone (for example 2026-06-01T00:00:00Z)");
+  let m = v.match(SNAPSHOT_DATE);
+  if (m) {
+    if (!validYmd(Number(m[1]), Number(m[2]), Number(m[3]))) throw bad();
+    return v;
+  }
+  m = v.match(SNAPSHOT_DATETIME);
+  if (!m) throw bad();
+  if (!validYmd(Number(m[1]), Number(m[2]), Number(m[3]))) throw bad();
+  if (Number(m[4]) > 23 || Number(m[5]) > 59 || (m[6] !== undefined && Number(m[6]) > 60)) throw bad();
+  if (Number.isNaN(Date.parse(v))) throw bad();
   return v;
 }
 
@@ -203,6 +229,28 @@ export const TOOLS = [
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
+  {
+    name: "exa_snapshot_search",
+    description: "Query Exa Snapshot: search the web, or get page contents for ids or public URLs, as pages were stored by a past date (snapshotAsOf). Provide a query, or ids or urls, but not both.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        snapshot_as_of: { type: "string", description: "Required. ISO 8601 date (YYYY-MM-DD, read as midnight UTC) or date-time with a zone. Exa returns the newest stored version of each page by that instant." },
+        query: { type: "string", description: "Search query. Uses POST /search with contents.snapshotAsOf. Omit when passing ids or urls." },
+        ids: { type: "array", items: { type: "string" }, description: "Exa result ids. Uses POST /contents with snapshotAsOf." },
+        urls: { type: "array", items: { type: "string" }, description: "Public http or https URLs. Uses POST /contents with snapshotAsOf." },
+        num_results: numResultsProp,
+        type: { type: "string", enum: ["auto", "lite"], description: "Search type for query mode. Snapshot supports auto and lite only (default auto)." },
+        include_domains: { type: "array", items: { type: "string" } },
+        exclude_domains: { type: "array", items: { type: "string" } },
+        content: { type: "string", enum: ["highlights", "text", "both", "none"], description: "Content to return from the stored version (default highlights)" },
+        max_characters: maxCharsProp,
+      },
+      required: ["snapshot_as_of"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
 ];
 
 function contentsOption(args, defText) {
@@ -217,9 +265,39 @@ function pick(obj, keys) {
   return out;
 }
 
-function trimResults(results) {
+function trimResults(results, extra = []) {
   if (!Array.isArray(results)) return [];
-  return results.map((r) => pick(r ?? {}, ["id", "title", "url", "publishedDate", "author", "score", "text", "summary"]));
+  return results.map((r) => pick(r ?? {}, ["id", "title", "url", "publishedDate", "author", "score", "text", "summary", ...extra]));
+}
+
+function snapshotContents(args) {
+  const mode = enumArg(args, "content", ["highlights", "text", "both", "none"]) ?? "highlights";
+  const c = {};
+  if (mode === "text" || mode === "both") c.text = { maxCharacters: intArg(args, "max_characters", 4000, 100, MAX_TEXT_CHARS) };
+  if (mode === "highlights" || mode === "both") c.highlights = true;
+  return c;
+}
+
+function buildSnapshotRequest(args, defN) {
+  const snapshotAsOf = snapshotAsOfArg(args);
+  const hasQuery = args.query !== undefined && args.query !== null;
+  const hasList = (args.ids !== undefined && args.ids !== null) || (args.urls !== undefined && args.urls !== null);
+  if (hasQuery === hasList) throw new InputError("provide either 'query', or exactly one of 'ids' or 'urls'");
+  const contents = snapshotContents(args);
+  if (hasQuery) {
+    const body = { query: str(args, "query", { required: true }), numResults: intArg(args, "num_results", defN, 1, MAX_RESULTS) };
+    const type = enumArg(args, "type", ["auto", "lite"]);
+    if (type) body.type = type;
+    const inc = domainList(args, "include_domains"); if (inc) body.includeDomains = inc;
+    const exc = domainList(args, "exclude_domains"); if (exc) body.excludeDomains = exc;
+    body.contents = { ...contents, snapshotAsOf };
+    return { path: "/search", body, shape: (j) => ({ mode: "search", snapshot_as_of: snapshotAsOf, results: trimResults(j.results, ["highlights"]), warnings: Array.isArray(j.warnings) ? j.warnings : undefined }) };
+  }
+  for (const k of ["num_results", "type", "include_domains", "exclude_domains"]) {
+    if (args[k] !== undefined && args[k] !== null) throw new InputError("'" + k + "' applies only to query mode");
+  }
+  const body = { ...idOrUrlList(args), ...contents, snapshotAsOf };
+  return { path: "/contents", body, shape: (j) => ({ mode: "contents", snapshot_as_of: snapshotAsOf, results: trimResults(j.results, ["highlights"]), statuses: Array.isArray(j.statuses) ? j.statuses.map((s) => pick(s ?? {}, ["id", "status", "source", "error"])) : undefined }) };
 }
 
 export function buildRequest(name, args) {
@@ -250,6 +328,8 @@ export function buildRequest(name, args) {
       const c = contentsOption(args, true); if (c) body.contents = c;
       return { path: "/findSimilar", body, shape: (j) => ({ results: trimResults(j.results) }) };
     }
+    case "exa_snapshot_search":
+      return buildSnapshotRequest(args, defN);
     case "exa_answer": {
       const body = { query: str(args, "query", { required: true }), text: boolArg(args, "include_text", false) };
       return { path: "/answer", body, shape: (j) => ({ answer: j.answer, citations: trimResults(j.citations) }) };
@@ -277,7 +357,7 @@ export async function callExa(path, body, { fetchImpl = globalThis.fetch, apiKey
     if (!res.ok) {
       let msg = "";
       try { const j = JSON.parse(raw); msg = typeof j.error === "string" ? j.error : (j.message ?? ""); } catch {}
-      const hint = res.status === 401 ? " (check EXA_API_KEY)" : res.status === 402 ? " (Exa credits exhausted)" : res.status === 429 ? " (rate limited, retry later)" : "";
+      const hint = res.status === 401 ? " (check EXA_API_KEY)" : res.status === 403 && /SNAPSHOT_NOT_ON_PLAN/.test(raw) ? " (Exa Snapshot is not included on this Exa plan)" : res.status === 402 ? " (Exa credits exhausted)" : res.status === 429 ? " (rate limited, retry later)" : "";
       return { ok: false, error: "Exa API returned HTTP " + res.status + hint + (msg ? ": " + String(msg).slice(0, 300) : "") };
     }
     try { return { ok: true, json: JSON.parse(raw) }; } catch { return { ok: false, error: "Exa API returned a response that is not JSON" }; }

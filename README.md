@@ -4,7 +4,7 @@
 
 A small local MCP server that gives an MCP client access to the Exa API over stdio. It runs on your own machine as a child process of the client. It has no dependencies and needs only Node.js 18 or newer.
 
-## What is new in v0.2.0
+## What is new in v1.1.0
 
 * New read only tool `exa_snapshot_search`, which uses [Exa Snapshot](https://exa.ai/docs/search/snapshot) to search or read pages as they were stored by a date you choose.
 * New zero dependency benchmark, `npm run benchmark`, that measures how many tokens a focused extract uses compared with raw page HTML and visible page text on real developer docs pages.

@@ -204,11 +204,11 @@ test("stdio smoke: spawn server, initialize, list tools, call without key, bad J
   assert.equal(err, "");
 });
 
-// ---- v0.2.0: exa_snapshot_search ----
+// ---- v1.1.0: exa_snapshot_search ----
 
-test("initialize reports server version 0.2.0", async () => {
+test("initialize reports server version 1.1.0", async () => {
   const r = await handleMessage({ jsonrpc: "2.0", id: 20, method: "initialize", params: { protocolVersion: "2025-06-18" } });
-  assert.equal(r.result.serverInfo.version, "0.2.0");
+  assert.equal(r.result.serverInfo.version, "1.1.0");
 });
 
 test("tools/list includes exa_snapshot_search as a read-only tool", async () => {

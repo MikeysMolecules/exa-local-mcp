@@ -4,7 +4,7 @@
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 
-export const SERVER_INFO = { name: "exa-local-mcp", version: "0.2.0" };
+export const SERVER_INFO = { name: "exa-local-mcp", version: "1.1.0" };
 export const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const EXA_BASE = "https://api.exa.ai";
 

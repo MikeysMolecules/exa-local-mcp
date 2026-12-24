@@ -24,7 +24,7 @@ export const DEFAULT_URLS = [
   "https://www.sqlite.org/lang_select.html",
 ];
 
-const UA = "exa-local-mcp-benchmark/0.2.0 (+https://github.com/MikeysMolecules/exa-local-mcp)";
+const UA = "exa-local-mcp-benchmark/1.1.0 (+https://github.com/MikeysMolecules/exa-local-mcp)";
 const FETCH_TIMEOUT_MS = 30000;
 const MAX_BYTES = 8 * 1024 * 1024;
 const EXTRACT_MAX_CHARS = 2500;
@@ -267,7 +267,7 @@ export async function run() {
 
   const result = {
     benchmark: "exa-local-mcp token savings",
-    version: "0.2.0",
+    version: "1.1.0",
     generated_at: new Date().toISOString(),
     mode,
     exa_error: exaError ?? undefined,

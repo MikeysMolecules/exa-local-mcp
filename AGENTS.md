@@ -28,7 +28,7 @@ node src/server.mjs
 node scripts/benchmark-tokens.mjs
 ```
 
-Note: `npm test` runs `node --test test/`, which fails on Node.js 24 because a directory argument is treated as a module path. Use `node --test test/server.test.mjs` until that script is fixed. The server reads `EXA_API_KEY` from the environment; never hardcode or print it.
+Note: `npm test` runs `node --test test/*.test.mjs`, which passes on Node.js 24. A bare directory argument such as `node --test test/` fails on Node.js 24 because it is treated as a module path. The server reads `EXA_API_KEY` from the environment; never hardcode or print it.
 
 ## 3. Fresh-build real-input smoke test
 

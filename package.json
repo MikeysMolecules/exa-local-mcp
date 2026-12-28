@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "node src/server.mjs",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.mjs",
     "benchmark": "node scripts/benchmark-tokens.mjs"
   },
   "dependencies": {}

@@ -144,12 +144,35 @@ export function structuredExtract(html, maxChars = EXTRACT_MAX_CHARS) {
 async function fetchWithTimeout(url, init = {}, timeout = FETCH_TIMEOUT_MS) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
-  try { return await fetch(url, { ...init, signal: ctrl.signal }); } finally { clearTimeout(t); }
+  // Redirects are not followed automatically. Page redirects are followed by fetchPage only after the next address passes the same checks.
+  try { return await fetch(url, { ...init, redirect: "manual", signal: ctrl.signal }); } finally { clearTimeout(t); }
 }
+
+// Page downloads are limited to http and https on port 80 or 443, with no user name or password in the address.
+export function assertAllowedPageUrl(value) {
+  let u;
+  try { u = new URL(value); } catch { throw new Error("not a valid page address"); }
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("only http and https page addresses are allowed");
+  if (u.username || u.password) throw new Error("page addresses with a user name or password are not allowed");
+  const port = u.port || (u.protocol === "https:" ? "443" : "80");
+  if (port !== "80" && port !== "443") throw new Error("only port 80 or port 443 is allowed for page addresses");
+  return u;
+}
+
+const MAX_REDIRECTS = 5;
 
 async function fetchPage(url) {
   const started = Date.now();
-  const res = await fetchWithTimeout(url, { headers: { "user-agent": UA, accept: "text/html" }, redirect: "follow" });
+  let current = assertAllowedPageUrl(url).href;
+  let res;
+  for (let hop = 0; ; hop++) {
+    res = await fetchWithTimeout(current, { headers: { "user-agent": UA, accept: "text/html" } });
+    if (![301, 302, 303, 307, 308].includes(res.status)) break;
+    const location = res.headers.get("location");
+    if (!location) break;
+    if (hop >= MAX_REDIRECTS) throw new Error("page redirected more than " + MAX_REDIRECTS + " times");
+    current = assertAllowedPageUrl(new URL(location, current).href).href;
+  }
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > MAX_BYTES) throw new Error("page larger than " + MAX_BYTES + " bytes");
   return { status: res.status, html: buf.toString("utf8"), ms: Date.now() - started };

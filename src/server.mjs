@@ -111,7 +111,8 @@ export function checkPublicHttpUrl(raw, key = "url") {
   try { u = new URL(raw.trim()); } catch { throw new InputError("'" + key + "' is not a valid URL"); }
   if (u.protocol !== "http:" && u.protocol !== "https:") throw new InputError("'" + key + "' must use http or https");
   if (u.username || u.password) throw new InputError("'" + key + "' must not contain credentials");
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  let host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  while (host.endsWith(".")) host = host.slice(0, -1);
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
     throw new InputError("'" + key + "' must be a public URL");
   }
@@ -133,14 +134,57 @@ export function isPrivateIp(host) {
     return false;
   }
   if (host.includes(":")) {
-    const h = host.toLowerCase();
-    if (h === "::1" || h === "::") return true;
-    if (/^f[cd]/.test(h) || /^fe[89ab]/.test(h)) return true;
-    const mapped = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return isPrivateIp(mapped[1]);
+    const g = parseIpv6Groups(host.toLowerCase());
+    if (!g) return true;
+    const first5Zero = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+    const embedded = (hi, lo) => isPrivateIp([hi >> 8, hi & 255, lo >> 8, lo & 255].join("."));
+    if (g.every((x) => x === 0)) return true; // ::
+    if (first5Zero && g[5] === 0 && g[6] === 0 && g[7] === 1) return true; // ::1
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
+    if ((g[0] & 0xffc0) === 0xfe80) return true; // link local fe80::/10
+    if ((g[0] & 0xffc0) === 0xfec0) return true; // deprecated site local
+    if (first5Zero && g[5] === 0xffff) return embedded(g[6], g[7]); // IPv4 mapped, normalized to hex by the URL parser
+    if (first5Zero && g[5] === 0 && (g[6] !== 0 || g[7] > 1)) return embedded(g[6], g[7]); // deprecated IPv4 compatible
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return embedded(g[6], g[7]); // IPv4 translated
+    if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return embedded(g[6], g[7]); // NAT64 64:ff9b::/96
+    if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true; // local use NAT64
+    if (g[0] === 0x2002) return embedded(g[1], g[2]); // 6to4
     return false;
   }
   return false;
+}
+
+// Expands an IPv6 literal (no brackets) into 8 hextets, or null when it is not valid.
+function parseIpv6Groups(input) {
+  let h = input;
+  const zone = h.indexOf("%");
+  if (zone !== -1) h = h.slice(0, zone);
+  let tail = null;
+  const lastColon = h.lastIndexOf(":");
+  const rest = h.slice(lastColon + 1);
+  if (rest.includes(".")) {
+    const m = rest.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m || m.slice(1).some((x) => Number(x) > 255)) return null;
+    const o = m.slice(1).map(Number);
+    tail = [(o[0] << 8) | o[1], (o[2] << 8) | o[3]];
+    h = h.slice(0, lastColon + 1) + "0:0";
+  }
+  const halves = h.split("::");
+  if (halves.length > 2) return null;
+  const toGroups = (part) => (part === "" ? [] : part.split(":").map((x) => (/^[0-9a-f]{1,4}$/.test(x) ? parseInt(x, 16) : NaN)));
+  const head = toGroups(halves[0]);
+  const back = halves.length === 2 ? toGroups(halves[1]) : [];
+  let groups;
+  if (halves.length === 2) {
+    const fill = 8 - head.length - back.length;
+    if (fill < 1) return null;
+    groups = [...head, ...new Array(fill).fill(0), ...back];
+  } else {
+    groups = head;
+  }
+  if (groups.length !== 8 || groups.some((x) => !Number.isInteger(x))) return null;
+  if (tail) { groups[6] = tail[0]; groups[7] = tail[1]; }
+  return groups;
 }
 
 function idOrUrlList(args) {
@@ -351,8 +395,13 @@ export async function callExa(path, body, { fetchImpl = globalThis.fetch, apiKey
       method: "POST",
       headers: { "content-type": "application/json", "accept": "application/json", "x-api-key": apiKey },
       body: JSON.stringify(body),
+      // Never follow redirects, so the x-api-key header is never forwarded to another address (ELM2-05).
+      redirect: "manual",
       signal: ctrl.signal,
     });
+    if (res.status >= 300 && res.status < 400) {
+      return { ok: false, error: "Exa API returned a redirect (HTTP " + res.status + "), which is not followed" };
+    }
     const raw = await res.text();
     if (!res.ok) {
       let msg = "";

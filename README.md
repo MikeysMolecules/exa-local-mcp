@@ -28,7 +28,7 @@ All five tools are read only.
 git clone https://github.com/MikeysMolecules/exa-local-mcp.git
 cd exa-local-mcp
 node --version   # must be 18 or newer
-node --test test/
+npm test
 ```
 
 There is nothing to install with npm. The server uses only Node.js built in modules.
@@ -151,7 +151,7 @@ In short, on these five pages the focused extract used about 99.7% fewer estimat
 ## Test
 
 ```bash
-node --test test/
+npm test
 ```
 
 The tests mock all HTTP calls, so they make no live Exa requests and cost nothing.

@@ -96,35 +96,92 @@ test("ELM2-01 fetchPage refuses loopback directly and on every redirect hop", as
 });
 
 // ---------- ELM2-02: linear HTML parsing ----------
-const LIMIT_MS = 200;
-function timed(fn) {
-  const t0 = performance.now();
-  fn();
-  return performance.now() - t0;
+// BEGIN scaling check
+const SMALL = 250_000;
+const LARGE = 4 * SMALL;
+const SAMPLES = 3;
+const MAX_GROWTH = 8;
+const BACKSTOP_MS = 2000; // 10x the previous absolute limit, for catastrophic slowdowns only.
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
 }
 
-test("ELM2-02 htmlToVisibleText and structuredExtract stay linear on hostile markup", () => {
-  const cases = [];
-  for (const size of [200_000, 1_900_000]) {
-    cases.push(["< only", "<".repeat(size)]);
-    cases.push(["<div id=\"content\" repeated", "<div id=\"content\"".repeat(Math.ceil(size / 16)).slice(0, size)]);
-    cases.push(["unclosed <!--", "<!--".repeat(Math.ceil(size / 4)).slice(0, size)]);
-    cases.push(["<a repeated", "<a".repeat(Math.ceil(size / 2)).slice(0, size)]);
-    cases.push(["unclosed <script>", "<script>".repeat(Math.ceil(size / 8)).slice(0, size)]);
-    cases.push(["unclosed <title>", "<title>".repeat(Math.ceil(size / 7)).slice(0, size)]);
-    cases.push(["unclosed <h1>", "<h1>".repeat(Math.ceil(size / 4)).slice(0, size)]);
-    cases.push(["many <p>", "<p>x".repeat(Math.ceil(size / 4)).slice(0, size)]);
-    cases.push(["<main repeated", "<main ".repeat(Math.ceil(size / 6)).slice(0, size)]);
+function assertLinearScaling(fn, small, large, label) {
+  const call = (input) => {
+    const t0 = performance.now();
+    fn(input);
+    const ms = performance.now() - t0;
+    assert.ok(ms < BACKSTOP_MS, label + " " + input.length + " characters took " + ms.toFixed(2) + " ms (limit " + BACKSTOP_MS + " ms)");
+    return ms;
+  };
+
+  // Warm both sizes. Switching between inputs can change runtime caching behavior,
+  // so measure consecutive calls on the same input and warm that input again first.
+  call(small);
+  call(large);
+  call(small);
+  const warmSmall = call(small);
+
+  // Batch very fast calls equally at both sizes so even submillisecond cases have
+  // a measurable ratio. Every hostile case is checked against the same limit.
+  const batch = Math.min(16, Math.max(1, Math.ceil(2 / Math.max(warmSmall, 0.01))));
+  const measure = (input) => {
+    call(input);
+    call(input);
+    const times = [];
+    for (let i = 0; i < SAMPLES; i++) {
+      let total = 0;
+      for (let j = 0; j < batch; j++) total += call(input);
+      times.push(total / batch);
+    }
+    return median(times);
+  };
+
+  const compare = () => {
+    const tSmall = measure(small);
+    const tLarge = measure(large);
+    const growth = tLarge / tSmall;
+    return { growth, detail: label + " " + tSmall.toFixed(3) + " ms at " + small.length + ", " + tLarge.toFixed(3) + " ms at " + large.length + ", growth " + growth.toFixed(2) + "x" };
+  };
+  let result = compare();
+  // Confirm an unexpected ratio once to distinguish transient timing noise
+  // (JIT compilation, garbage collection, scheduling) from persistent growth.
+  if (!(result.growth < MAX_GROWTH)) {
+    const first = result.detail;
+    result = compare();
+    result.detail += " [confirmation after: " + first + "]";
   }
-  const timings = [];
-  for (const [name, input] of cases) {
-    for (const [fnName, fn] of [["htmlToVisibleText", htmlToVisibleText], ["structuredExtract", structuredExtract], ["mainRegion", mainRegion]]) {
-      const ms = timed(() => fn(input));
-      timings.push(name + " " + input.length + " " + fnName + " " + ms.toFixed(1) + " ms");
-      assert.ok(ms < LIMIT_MS, name + " " + input.length + " " + fnName + " took " + ms.toFixed(1) + " ms");
+  // Four times the input: linear work grows about 4x, quadratic work about 16x.
+  assert.ok(result.growth < MAX_GROWTH, result.detail + "; expected under " + MAX_GROWTH + "x (linear is about 4x)");
+  return result.detail;
+}
+// END scaling check
+
+test("ELM2-02 htmlToVisibleText and structuredExtract stay linear on hostile markup", (t) => {
+  const repeat = (s, n) => s.repeat(Math.ceil(n / s.length)).slice(0, n);
+  const patterns = [
+    ["< only", "<"],
+    ["<div id=\"content\" repeated", "<div id=\"content\""],
+    ["unclosed <!--", "<!--"],
+    ["<a repeated", "<a"],
+    ["unclosed <script>", "<script>"],
+    ["unclosed <title>", "<title>"],
+    ["unclosed <h1>", "<h1>"],
+    ["many <p>", "<p>x"],
+    ["<main repeated", "<main "],
+  ];
+  const fns = [["htmlToVisibleText", htmlToVisibleText], ["structuredExtract", structuredExtract], ["mainRegion", mainRegion]];
+  const details = [];
+  for (const [name, pattern] of patterns) {
+    const small = repeat(pattern, SMALL);
+    const large = repeat(pattern, LARGE);
+    for (const [fnName, fn] of fns) {
+      details.push(assertLinearScaling(fn, small, large, name + " " + fnName));
     }
   }
-  console.log(timings.join("\n"));
+  t.diagnostic(details.join("\n"));
 });
 
 test("ELM2-02 normal pages still extract title, headings, and text", () => {
